@@ -62,7 +62,7 @@ Current results:
 | Task success rate | 91.67% (11/12) |
 | SQL execution success rate | 66.67% |
 | Retrieval success rate | 100% |
-| Average latency | 0.08 ms |
+| Average latency | 0.15 ms |
 
 Two results are worth explaining rather than glossing over:
 

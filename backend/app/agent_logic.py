@@ -9,6 +9,15 @@ from typing import Any
 DATASET_PATH = Path(__file__).resolve().parents[1] / "resource" / "research_data.sqlite"
 DOCS_PATH = Path(__file__).resolve().parents[1] / "resource" / "knowledge"
 
+# Words that do not narrow down what a question is about, including the ones that mean this app itself.
+STOP_WORDS = set("""
+    about all and any app application are can could describe did does explain for from give had has have how into its
+    like many more most much now our out please project say should show some summarize summary system tell than that
+    the their them then there these they this use used uses using was were what when where which who why will with
+    work works would you your
+""".split())
+MAX_EVIDENCE_CHARS = 4000
+
 
 def route_user_question(question: str) -> str:
     """Choose the most appropriate tool for a user question."""
@@ -126,18 +135,44 @@ def execute_sql_query(question: str) -> dict[str, Any]:
     }
 
 
+def _words(text: str) -> str:
+    """Lower-case words with one space before each, so " model" finds "models" but not "remodel"."""
+    return " " + re.sub(r"[\W_]+", " ", text.lower())
+
+
 def retrieve_docs(query: str) -> dict[str, Any]:
-    docs = []
+    """Find the documentation sections that match the question, best match first.
+
+    Sections are returned whole, because an excerpt can end just before the answer.
+    """
+    words = {word for word in _words(query).split() if len(word) > 2} - STOP_WORDS
+    # The first letters are enough: "deployed" should find "deployment", and "models" should find "model".
+    terms = {word.removesuffix("s")[:6] for word in words or {"architecture", "deployment"}}
+
+    found = []
     for path in sorted(DOCS_PATH.glob("[!.]*.md")):
-        content = path.read_text(encoding="utf-8")
-        if any(term in content.lower() for term in [term for term in query.lower().split() if len(term) > 3]):
-            docs.append({
-                "source": path.name,
-                "snippet": content[:300].replace("\n", " ").strip(),
-            })
-    if not docs:
+        parts = [path.stem, *re.split(r"(?m)^#+ +(.+)$", path.read_text(encoding="utf-8"))]
+        for heading, text in zip(parts[::2], parts[1::2]):
+            title, body = _words(f"{path.stem} {heading}"), _words(text)
+            relevance = sum(2 * (f" {term}" in title) + (f" {term}" in body) for term in terms)
+            if relevance and text.strip():
+                found.append({
+                    "source": path.name,
+                    "section": heading,
+                    "relevance": relevance,
+                    "text": text.strip()[:MAX_EVIDENCE_CHARS],
+                })
+    if not found:
         return {"error": "No matching documentation found.", "query": query, "documents": []}
-    return {"query": query, "documents": docs}
+
+    found.sort(key=lambda section: section["relevance"], reverse=True)
+    documents, size = [], 0
+    for section in found:
+        size += len(section["text"])
+        if size > MAX_EVIDENCE_CHARS:
+            break
+        documents.append(section)
+    return {"query": query, "documents": documents}
 
 
 def compute_percentage_change(start: float, end: float) -> float:

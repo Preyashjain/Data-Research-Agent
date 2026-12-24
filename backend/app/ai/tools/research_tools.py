@@ -4,14 +4,12 @@ import json
 import math
 import re
 import sqlite3
-from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import tool
 
+from agent_logic import retrieve_docs
 from data.business_dataset import ensure_business_dataset
-
-DOCS_DIR = Path(__file__).resolve().parents[3] / "resource" / "knowledge"
 
 
 def _safe_sql(question: str) -> str:
@@ -70,38 +68,7 @@ def _safe_sql(question: str) -> str:
 @tool
 async def retrieval_tool(query: str) -> dict[str, Any]:
     """Search the curated documentation for architecture, deployment, and research context."""
-    results: list[dict[str, Any]] = []
-    search_terms = [part.strip() for part in query.lower().split() if len(part.strip()) > 3]
-    if not search_terms:
-        search_terms = ["architecture", "deployment"]
-
-    for path in sorted(DOCS_DIR.glob("[!.]*.md")):
-        content = path.read_text(encoding="utf-8")
-        lower = content.lower()
-        score = sum(1 for term in search_terms if term in lower)
-        if score == 0:
-            continue
-        snippet = ""
-        for term in search_terms:
-            idx = lower.find(term)
-            if idx != -1:
-                start = max(0, idx - 120)
-                end = min(len(content), idx + 220)
-                snippet = content[start:end].replace("\n", " ").strip()
-                break
-        results.append({
-            "source": path.name,
-            "relevance": score,
-            "snippet": snippet or content[:300].replace("\n", " ").strip(),
-        })
-
-    if not results:
-        return {"error": "No matching documentation found.", "query": query, "documents": []}
-
-    return {
-        "query": query,
-        "documents": sorted(results, key=lambda item: item["relevance"], reverse=True)[:5],
-    }
+    return retrieve_docs(query)
 
 
 @tool
