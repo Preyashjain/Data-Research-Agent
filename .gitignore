@@ -1,6 +1,8 @@
 /.vscode
 /backend/.venv
 /backend/.env
+/backend/resource/research_data.sqlite
 
 /frontend/.next
 /frontend/node_modules
+/frontend/.env.local

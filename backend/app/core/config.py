@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str | None = None
     OLLAMA_MODEL: str | None = None
 
-    DEFAULT_MODEL: str = "gpt-4o-mini"
+    DEFAULT_MODEL: str = "gpt-6-luna"
 
     EMBEDDING_MODEL: str = "bge-m3"
     CHROMA_PATH: str = "resource/chroma_db"

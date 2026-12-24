@@ -17,9 +17,10 @@ The test definitions live in [evaluation/test_cases.json](evaluation/test_cases.
 
 ## How to run
 
+From the repo root:
+
 ```bash
-cd /Users/preyashjain/Downloads/ai-chatkit-master
-python3 evaluation/evaluate.py
+python3 -m evaluation.evaluate
 ```
 
 ## Metrics recorded

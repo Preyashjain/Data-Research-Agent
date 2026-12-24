@@ -1,10 +1,11 @@
+import type { Dispatch, SetStateAction } from "react";
 import { message } from "antd";
 import { Message } from "../types/chat.types";
 
 interface UseStreamChatProps {
   currentThreadId: string;
   agentId: string;
-  setMessages: (messages: Message[]) => void;
+  setMessages: Dispatch<SetStateAction<Message[]>>;
   isStreaming: boolean;
   setIsStreaming: (value: boolean) => void;
 }

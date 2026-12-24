@@ -35,19 +35,26 @@ uv sync
 uv run app/run_server.py
 ```
 
-**Frontend**
+**Frontend** (in a second terminal; `.env.local` tells the UI where the backend is)
 ```bash
 cd frontend
+cp .env.example .env.local
 npm install
 npm run dev
 ```
 Then open `http://localhost:3000`.
 
-An LLM API key (see [backend/.env.example](backend/.env.example)) is only needed to run the live chat agent. The routing and evaluation core in `agent_logic.py` is plain Python with no external calls, so `evaluation/evaluate.py` runs standalone.
+An LLM API key (see [backend/.env.example](backend/.env.example)) is only needed to run the live chat agent. It uses OpenAI's `gpt-6-luna` (not on the free tier) unless you set `DEFAULT_MODEL`. The routing and evaluation core in `agent_logic.py` is plain Python with no external calls, so `evaluation/evaluate.py` runs standalone.
 
 ## Evaluation
 
-Routing and tool-execution are tested against 12 cases in [evaluation/test_cases.json](evaluation/test_cases.json) via `python evaluation/evaluate.py`. Current results:
+Routing and tool-execution are tested against 12 cases in [evaluation/test_cases.json](evaluation/test_cases.json). Run them from the repo root:
+
+```bash
+python3 -m evaluation.evaluate
+```
+
+Current results:
 
 | Metric | Value |
 |---|---|

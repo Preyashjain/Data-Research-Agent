@@ -97,7 +97,7 @@ async def resolve_answer(state: ResearchState, config: RunnableConfig) -> Resear
         SystemMessage(content=system_prompt),
         HumanMessage(content=f"Question: {state['question']}\n\nEvidence:\n{context}"),
     ])
-    return {"final_answer": response.content}
+    return {"final_answer": response.content, "messages": [response]}
 
 
 agent = StateGraph(ResearchState)

@@ -6,8 +6,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-DATASET_PATH = Path(__file__).resolve().parents[2] / "resource" / "research_data.sqlite"
-DOCS_PATH = Path(__file__).resolve().parents[2] / "resource" / "knowledge"
+DATASET_PATH = Path(__file__).resolve().parents[1] / "resource" / "research_data.sqlite"
+DOCS_PATH = Path(__file__).resolve().parents[1] / "resource" / "knowledge"
 
 
 def route_user_question(question: str) -> str:
@@ -128,7 +128,7 @@ def execute_sql_query(question: str) -> dict[str, Any]:
 
 def retrieve_docs(query: str) -> dict[str, Any]:
     docs = []
-    for path in sorted(DOCS_PATH.glob("*.md")):
+    for path in sorted(DOCS_PATH.glob("[!.]*.md")):
         content = path.read_text(encoding="utf-8")
         if any(term in content.lower() for term in [term for term in query.lower().split() if len(term) > 3]):
             docs.append({

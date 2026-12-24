@@ -60,7 +60,7 @@ APP_NAME=AI ChatKit
 
 # openai
 OPENAI_API_KEY
-DEFAULT_MODEL=gpt-4o-mini
+DEFAULT_MODEL=gpt-6-luna
 
 # 通义千问API,因为deepseek的api响应比较慢，如果用不了openai的api，建议使用阿里百炼的api
 #DASHSCOPE_API_KEY=
@@ -105,6 +105,8 @@ python app/run_server.py
 ```sh
 # ${workdir}替换为你自己的工作目录
 cd ${workdir}/frontend
+# .env.local用来配置后端地址
+cp .env.example .env.local
 # 采用pnpm管理依赖包
 pnpm install
 # 启动前端应用

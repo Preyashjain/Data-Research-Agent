@@ -12,7 +12,7 @@ from langchain_core.tools import tool
 from ai.tools.oa_tools import search_handbook
 from data.business_dataset import ensure_business_dataset
 
-DOCS_DIR = Path(__file__).resolve().parents[2] / "resource" / "knowledge"
+DOCS_DIR = Path(__file__).resolve().parents[3] / "resource" / "knowledge"
 
 
 def _safe_sql(question: str) -> str:
@@ -76,7 +76,7 @@ async def retrieval_tool(query: str) -> dict[str, Any]:
     if not search_terms:
         search_terms = ["architecture", "deployment"]
 
-    for path in sorted(DOCS_DIR.glob("*.md")):
+    for path in sorted(DOCS_DIR.glob("[!.]*.md")):
         content = path.read_text(encoding="utf-8")
         lower = content.lower()
         score = sum(1 for term in search_terms if term in lower)
