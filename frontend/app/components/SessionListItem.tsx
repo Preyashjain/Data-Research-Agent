@@ -1,5 +1,5 @@
 import React from 'react';
-import { Dropdown, Menu as AntMenu, Button } from 'antd';
+import { Dropdown, Button } from 'antd';
 import { EllipsisOutlined } from '@ant-design/icons';
 
 interface SessionListItemProps {
@@ -15,13 +15,7 @@ const SessionListItem: React.FC<SessionListItemProps> = ({ session, onDelete }) 
       </span>
       <Dropdown
         className="shrink-0 w-6 ml-2 flex-none"
-        overlay={
-          <AntMenu>
-            <AntMenu.Item key="delete" onClick={() => onDelete(session.threadId)}>
-              DELETE
-            </AntMenu.Item>
-          </AntMenu>
-        }
+        menu={{ items: [{ key: "delete", label: "DELETE", onClick: () => onDelete(session.threadId) }] }}
         trigger={["click"]}
       >
         <Button

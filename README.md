@@ -35,7 +35,7 @@ uv sync
 uv run app/run_server.py
 ```
 
-**Frontend** (in a second terminal; `.env.local` tells the UI where the backend is)
+**Frontend** (in a second terminal; needs Node.js 20.9 or newer; `.env.local` tells the UI where the backend is)
 ```bash
 cd frontend
 cp .env.example .env.local

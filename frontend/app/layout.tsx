@@ -1,5 +1,6 @@
 "use client";
 
+import "@ant-design/v5-patch-for-react-19"; // antd 5 needs this on React 19, before antd itself
 import React from "react";
 
 import { Layout, Menu, Button, Select } from "antd";

@@ -79,6 +79,7 @@ python app/run_server.py
 ### 前端应用
 
 ```sh
+# 需要Node.js 20.9或更高版本
 # ${workdir}替换为你自己的工作目录
 cd ${workdir}/frontend
 # .env.local用来配置后端地址
