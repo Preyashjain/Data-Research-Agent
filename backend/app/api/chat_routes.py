@@ -1,4 +1,7 @@
 import logging
+import re
+
+import httpx
 from core.config import settings
 from fastapi import APIRouter, status
 from fastapi.exceptions import HTTPException
@@ -8,6 +11,7 @@ from uuid import UUID, uuid4
 from langchain_core.messages import AIMessage, AIMessageChunk, AnyMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, Interrupt
+from openai import APIConnectionError
 from api.schema.chatSchema import UserInput, ChatMessage, StreamInput
 from asyncio import CancelledError
 from ai.agent.agents import get_agent, DEFAULT_AGENT, CompiledStateGraph
@@ -132,6 +136,22 @@ async def _handle_input(
     return kwargs, run_id
 
 
+def _error_text(error: Exception) -> str:
+    """Say what went wrong in our own words. The provider's text can name keys and accounts, so it stays in the log."""
+    status_code = getattr(error, "status_code", None) or 0
+    if status_code in (402, 429):
+        return "The LLM provider's rate limit or quota has been reached. Wait a minute and try again, or check your plan with the provider."
+    if status_code == 404:
+        return "The LLM provider does not have the configured model. Check the model name in backend/.env, then restart the backend."
+    if status_code == 401 or re.search("api.?key", str(error), re.IGNORECASE):
+        return "The LLM provider rejected the API key. Check the key in backend/.env, then restart the backend."
+    if status_code >= 500:
+        return "The LLM provider is overloaded or unavailable. Try again in a moment."
+    if isinstance(error, (APIConnectionError, httpx.TransportError, ConnectionError)):
+        return "The connection to the LLM provider failed. Check your internet connection and the provider address in backend/.env, then try again."
+    return "Something went wrong while answering. The backend log has the details."
+
+
 async def message_generator(
     user_input: StreamInput
 ) -> AsyncGenerator[str, None]:
@@ -195,8 +215,8 @@ async def message_generator(
         logger.info("Stream cancelled")
         return
     except Exception as e:
-        logger.error(f"Error in message generator: {e}")
-        yield f"data: {json.dumps({'type': 'error', 'content': str(e)})}\n\n"
+        logger.error(f"Error in message generator: {e!r}")
+        yield f"data: {json.dumps({'type': 'error', 'content': _error_text(e)})}\n\n"
     finally:
         yield f"data: {json.dumps({'type': 'end'})}\n\n"
 

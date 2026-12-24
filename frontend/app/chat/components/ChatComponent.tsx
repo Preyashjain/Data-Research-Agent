@@ -87,8 +87,8 @@ const ChatComponent: React.FC<ChatComponentProps> = ({
             </div>
           </div>
         )}
-        {messages.map((msg) => (
-          <MessageBubble key={msg.id} message={msg} isStreaming={isStreaming} />
+        {messages.map((msg, i) => (
+          <MessageBubble key={msg.id} message={msg} isStreaming={isStreaming && i === messages.length - 1} />
         ))}
         <div ref={messagesEndRef} />
       </div>

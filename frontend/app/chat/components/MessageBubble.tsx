@@ -1,5 +1,5 @@
 import React from 'react';
-import { Avatar, Collapse, Spin } from 'antd';
+import { Alert, Avatar, Collapse, Spin } from 'antd';
 import { UserOutlined, RobotOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import { Message } from '../types/chat.types';
@@ -12,6 +12,8 @@ interface MessageBubbleProps {
 
 const MessageBubble: React.FC<MessageBubbleProps> = ({ message, isStreaming }) => {
   const { type, content, toolCall } = message;
+  const noAnswer = type === 'ai' && !isStreaming && content === '';
+  const error = message.error || (noAnswer && 'No answer was received. Try again.');
 
   return (
     <div className={`mb-4 ${type === 'user' ? 'text-right flex justify-end' : 'text-left'}`}>
@@ -23,7 +25,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message, isStreaming }) =
           {type === 'user' ? <UserOutlined /> : <RobotOutlined />}
         </Avatar>
         <div className={`p-3 rounded-lg ${type === 'user' ? 'bg-blue-50' : 'bg-gray-50'} flex-1`}>
-          {type === 'ai' && isStreaming && content === '' ? (
+          {type === 'ai' && isStreaming && content === '' && !error ? (
             toolCall ? <div><Spin size="small" /> invoking tool...</div> : <Spin size="small" />
           ) : (
             <> 
@@ -38,6 +40,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message, isStreaming }) =
                 </Collapse>
               )}
               <ReactMarkdown>{content}</ReactMarkdown>
+              {error && <Alert type="error" showIcon message={error} className={content && 'mt-2'} />}
             </>
           )}
         </div>

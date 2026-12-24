@@ -4,6 +4,7 @@ export interface Message {
   type: "user" | "ai" | "tool";
   content: string;
   toolCall?: { calls: any[] };
+  error?: string; // why the answer failed
 }
 
 // Chat component props

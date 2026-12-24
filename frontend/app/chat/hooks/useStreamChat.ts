@@ -1,5 +1,4 @@
 import type { Dispatch, SetStateAction } from "react";
-import { message } from "antd";
 import { Message } from "../types/chat.types";
 
 interface UseStreamChatProps {
@@ -34,6 +33,11 @@ export const useStreamChat = ({
     };
     setMessages((prev: Message[]) => [...prev, newUserMessage, newAiMessage]);
 
+    const showError = (error: string) =>
+      setMessages((prev) =>
+        prev.map((msg) => (msg.id === newAiMessage.id ? { ...msg, error } : msg))
+      );
+
     try {
       const requestMsg = {
         thread_id: currentThreadId,
@@ -47,15 +51,23 @@ export const useStreamChat = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestMsg),
       });
-      const reader = response.body?.getReader();
+      if (!response.ok) {
+        showError(`The backend returned an error (HTTP ${response.status}). Its log has the details.`);
+        return;
+      }
+      const reader = response.body.getReader();
       const decoder = new TextDecoder();
+      let unfinishedLine = "";
+      let ended = false;
 
-      while (reader) {
+      while (!ended) {
         const { done, value } = await reader.read();
-        if (done) break;
-        const dataChunk = decoder.decode(value, { stream: true });
+        if (done) throw new Error("The stream closed before the end event.");
+        // One event can arrive in two chunks, so keep the last line until the rest of it is here.
+        const lines = (unfinishedLine + decoder.decode(value, { stream: true })).split("\n");
+        unfinishedLine = lines.pop();
 
-        dataChunk.split("\n").forEach((line) => {
+        lines.forEach((line) => {
           if (line.startsWith("data: ")) {
             const data = JSON.parse(line.replace("data: ", ""));
             switch (data.type) {
@@ -65,8 +77,11 @@ export const useStreamChat = ({
               case "token":
                 handleTokenData(data.content);
                 break;
+              case "error":
+                showError(data.content);
+                break;
               case "end":
-                setIsStreaming(false);
+                ended = true;
                 reader.cancel();
                 break;
             }
@@ -74,8 +89,9 @@ export const useStreamChat = ({
         });
       }
     } catch (error) {
-      console.error(" Request Failed:", error);
-      message.error(" Request Failed, Please try again later.");
+      console.error("Request failed:", error);
+      showError("The connection to the backend failed. Check that the backend is running, then try again.");
+    } finally {
       setIsStreaming(false);
     }
   };
