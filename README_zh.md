@@ -4,21 +4,15 @@
   <strong style="background-color: green;">中文</strong>
 
 </p>
-ai-chatkit 是一个AI Agent全栈聊天工具，基于langGraph, fastApi, nextjs, chroma等组件搭建
+ai-chatkit 是一个AI Agent全栈聊天工具，基于langGraph, fastApi, nextjs等组件搭建
 
 这个工程可以做为一个模板，帮助你使用langGraph框架快速搭建相关的AI智能体聊天应用，并且支持RAG来增强智能体的知识库问答能力。
-
-<img src="./pictures/chat_img.png" width="700"/>  
-
-多智能体聊天:
-
-<img src="./pictures/chat_multi_agent_img.png" width="700"/>
 
 ## 特性
 
 1、基于langGraph框架搭建的智能体聊天应用，支持自定义智能体的行为逻辑编排。
 
-2、支持自定义智能体的知识库问答能力，基于ChromaDB来存储和查询知识库。
+2、支持自定义智能体的知识库问答能力，知识库文档存放在backend/resource/knowledge目录。
 
 3、支持自定义智能体的工具调用
 
@@ -30,9 +24,7 @@ ai-chatkit 是一个AI Agent全栈聊天工具，基于langGraph, fastApi, nextj
 
 7、支持自定义多个智能体
 
-8、支持多智能体协作
-
-9、聊天历史记录保存在本地浏览器缓存中
+8、聊天历史记录保存在本地浏览器缓存中
 
 
 ## 结构
@@ -47,12 +39,6 @@ ai-chatkit 是一个AI Agent全栈聊天工具，基于langGraph, fastApi, nextj
 
 ```properties
 # 环境变量配置
-
-# 数据库配置
-#slqlite url
-DATABASE_URL=sqlite+aiosqlite:///resource/database.db
-#mysql  
-# DATABASE_URL=mysql+aiomysql://root:root@localhost/ai-chatkit
 
 # 应用配置
 DEBUG=True
@@ -69,12 +55,6 @@ DEFAULT_MODEL=gpt-6-luna
 # deepseek api
 #DEEPSEEK_API_KEY=
 #DEFAULT_MODEL=deepseek-chat
-
-# 使用bge-m3为embedding模型，支持中英双文,需要本地通过ollama部署bge-me模型
-EMBEDDING_MODEL=bge-m3
-
-#chromadb的相对存储路径
-CHROMA_PATH=resource/chroma_db
 ```
 启动后端服务：
 
@@ -95,10 +75,6 @@ source .venv/bin/activate
 #run server
 python app/run_server.py
 ```
-
-### RAG 部署
-本工程默认访问本地的ollama部署的bge-m3，故如果要在本地访问知识库，则需要本地部署ollama，本地ollama部署bge-m3请参考：https://ollama.com/library/bge-m3
-
 
 ### 前端应用
 
@@ -121,17 +97,6 @@ pnpm dev
 
 本项目自带以下智能体：
 
-1、OA-ASSISTANT：主要用于演示OA助手智能体，支持员工信息查询和员工手册知识库检索
-具体可以参考：backend/app/ai/agent/oa_assistant.py  
-
-2、MULTI_AGENT：主要用于演示多智能体协作智能体，支持多个智能体之间的协作，multi_agent包含三个智能体：
-    1）math_agent ：数学智能体, 主要用于处理数学计算
-    2）code_agent ：代码智能体，主要用于处理代码生成
-    3）general_agent  ：通用智能体，主要用于处理通用问题
-  三个智能体通过supervisor进行协作管理
-
-具体可以参考：backend/app/ai/agent/multi_agent.py
-
-
-
+data-research-agent：数据研究智能体，根据问题选择文档检索、SQL查询或计算器工具，再由大模型生成答案
+具体可以参考：backend/app/ai/agent/data_research_agent.py
 

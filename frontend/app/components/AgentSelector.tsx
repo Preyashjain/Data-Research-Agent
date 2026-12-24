@@ -14,8 +14,6 @@ const AgentSelector: React.FC<AgentSelectorProps> = ({ value, onChange }) => {
       onChange={onChange}
       options={[
         { value: "data-research-agent", label: "Data Research Agent" },
-        { value: "oa-assistant", label: "Legacy OA Assistant" },
-        { value: "multi-agent-supervisor", label: "Multi-Agent Supervisor" },
       ]}
     />
   );

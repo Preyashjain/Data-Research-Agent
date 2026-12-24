@@ -3,7 +3,6 @@ from functools import cache
 from typing import TypeAlias
 
 
-from chromadb.auth import T
 from langchain_community.chat_models import FakeListChatModel, tongyi
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
@@ -61,7 +60,7 @@ def get_model(model_name: str | None, /) -> ModelT:
         )
 
     if name.startswith("qwen-"):
-        return ChatTongyi(model=name, temperature=0.5, streaming=True)
+        return ChatTongyi(model=name, temperature=0.5, streaming=True, api_key=settings.DASHSCOPE_API_KEY)
 
     # A custom OPENAI_BASE_URL can serve models under any name.
     if settings.OPENAI_BASE_URL or OPENAI_NAME.match(name):

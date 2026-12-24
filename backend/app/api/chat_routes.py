@@ -5,7 +5,7 @@ from fastapi.exceptions import HTTPException
 from fastapi.responses import StreamingResponse
 
 from uuid import UUID, uuid4
-from langchain_core.messages import AIMessage, AIMessageChunk, AnyMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, AnyMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, Interrupt
 from api.schema.chatSchema import UserInput, ChatMessage, StreamInput
@@ -157,22 +157,7 @@ async def message_generator(
                         for interrupt in updates:
                             new_messages.append(AIMessage(content=interrupt.value))
                         continue
-                    update_messages = updates.get("messages", [])
- 
-                     # Only retain the output of "supervisor"
-                    if node == "supervisor":
-                        if isinstance(update_messages[-1], AIMessage):
-                            update_messages = [update_messages[-1]]
-                        elif isinstance(update_messages[-1], ToolMessage):
-                            if len(update_messages) > 1:
-                                update_messages = [update_messages[-2],update_messages[-1]]
-                            else:
-                                update_messages = [update_messages[-1]]
-                        else:
-                            update_messages = []
-                    if node in ("math_agent", "code_agent"):
-                        update_messages = []
-                    new_messages.extend(update_messages)
+                    new_messages.extend(updates.get("messages", []))
 
             if stream_mode == "custom":
                 new_messages = [event]

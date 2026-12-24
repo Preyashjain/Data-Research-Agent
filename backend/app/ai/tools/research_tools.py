@@ -9,7 +9,6 @@ from typing import Any
 
 from langchain_core.tools import tool
 
-from ai.tools.oa_tools import search_handbook
 from data.business_dataset import ensure_business_dataset
 
 DOCS_DIR = Path(__file__).resolve().parents[3] / "resource" / "knowledge"
@@ -166,5 +165,4 @@ __all__ = [
     "sql_data_tool",
     "calculator_tool",
     "docs_rag_tool",
-    "search_handbook",
 ]

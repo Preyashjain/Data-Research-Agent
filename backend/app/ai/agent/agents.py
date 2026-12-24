@@ -3,8 +3,6 @@ from dataclasses import dataclass
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, Field
 from ai.agent.data_research_agent import data_research_agent
-from ai.agent.oa_assistant import oa_assistant
-from ai.agent.multi_agent import supervisor_agent
 
 
 DEFAULT_AGENT = "data-research-agent"
@@ -34,8 +32,6 @@ agents: dict[str, Agent] = {
         description="A LangGraph agent for retrieval, SQL analysis, and calculator-driven research.",
         graph=data_research_agent,
     ),
-    "oa-assistant": Agent(description="A legacy HR assistant example.", graph=oa_assistant),
-    "multi-agent-supervisor": Agent(description="A supervisor-based multi-agent example.", graph=supervisor_agent),
 }
 
 

@@ -20,21 +20,18 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "Data Research Agent"
     DEBUG: bool = True
-    DATABASE_URL: str | None = None
     HOST: str = "127.0.0.1"
     PORT: int = 8000
     DEV: bool = True
 
     DEEPSEEK_API_KEY: str | None = None
+    DASHSCOPE_API_KEY: str | None = None
     OPENAI_API_KEY: str | None = None
     OPENAI_BASE_URL: str | None = None
     OLLAMA_BASE_URL: str | None = None
     OLLAMA_MODEL: str | None = None
 
     DEFAULT_MODEL: str = "gpt-6-luna"
-
-    EMBEDDING_MODEL: str = "bge-m3"
-    CHROMA_PATH: str = "resource/chroma_db"
 
     LANGFUSE_PUBLIC_KEY: str | None = None
     LANGFUSE_SECRET_KEY: str | None = None
