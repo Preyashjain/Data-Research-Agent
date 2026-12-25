@@ -9,3 +9,4 @@
 /frontend/.env.local
 
 __pycache__/
+/frontend/tsconfig.tsbuildinfo

@@ -2,6 +2,7 @@ import React from 'react';
 import { Alert, Avatar, Collapse, Spin } from 'antd';
 import { UserOutlined, RobotOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { Message } from '../types/chat.types';
 
 
@@ -20,11 +21,11 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message, isStreaming }) =
       <div className={`flex ${type === 'user' ? 'flex-row-reverse' : 'flex-row'} items-start gap-3 max-w-2xl`}>
         <Avatar
           size={40}
-          className={`${type === 'user' ? 'bg-blue-500' : 'bg-gray-500'} text-white`}
+          className={`${type === 'user' ? 'bg-blue-500' : 'bg-gray-500'} text-white shrink-0`}
         >
           {type === 'user' ? <UserOutlined /> : <RobotOutlined />}
         </Avatar>
-        <div className={`p-3 rounded-lg ${type === 'user' ? 'bg-blue-50' : 'bg-gray-50'} flex-1`}>
+        <div className={`p-3 rounded-lg ${type === 'user' ? 'bg-blue-50' : 'bg-gray-50'} flex-1 min-w-0`}>
           {type === 'ai' && isStreaming && content === '' && !error ? (
             toolCall ? <div><Spin size="small" /> invoking tool...</div> : <Spin size="small" />
           ) : (
@@ -39,7 +40,9 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message, isStreaming }) =
                   ))}
                 </Collapse>
               )}
-              <ReactMarkdown>{content}</ReactMarkdown>
+              <div className="markdown">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+              </div>
               {error && <Alert type="error" showIcon message={error} className={content && 'mt-2'} />}
             </>
           )}

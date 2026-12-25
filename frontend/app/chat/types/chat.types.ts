@@ -7,7 +7,10 @@ export interface Message {
   error?: string; // why the answer failed
 }
 
-// Chat component props
-export interface ChatComponentProps {
+// A chat in the list on the left
+export interface Session {
   threadId: string;
+  name: string;
+  lastUpdated: number;
+  agentId?: string; // missing in chats that were saved by older versions
 }

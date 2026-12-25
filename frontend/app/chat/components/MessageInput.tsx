@@ -16,21 +16,20 @@ const MessageInput: React.FC<MessageInputProps> = ({ input, setInput, handleSend
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="Send a message..."
-          onKeyPress={(e) => e.key === "Enter" && handleSend()}
-          //ctrl + enter 换行
+          // Enter sends, Shift+Enter or Ctrl+Enter adds a line. While an input method composes a word, Enter confirms it.
           onKeyDown={(e) => {
-            if (e.key === "Enter" && e.ctrlKey) {
-              e.preventDefault();
-              setInput(input + "\n");
-            }
+            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            if (e.ctrlKey) setInput(input + "\n");
+            else handleSend();
           }}
-          disabled={isStreaming}
+          maxLength={4000}
           className="flex-1 min-h-[80px] p-3 rounded-lg border border-gray-300 focus:border-blue-500 focus:ring-blue-500 transition-colors"
           autoSize={{ minRows: 3, maxRows: 5 }}
         />
         <Button
           type="primary"
-          className="bg-blue-500 hover:bg-blue-600 text-white h-24 px-6 rounded-lg transition-colors font-semibold shadow-md"
+          className="h-24 px-6 rounded-lg font-semibold shadow-md"
           onClick={handleSend}
           disabled={!input.trim() || isStreaming}
         >
