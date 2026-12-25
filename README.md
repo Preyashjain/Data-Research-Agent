@@ -49,6 +49,18 @@ Then open `http://localhost:3000`.
 
 An LLM API key (see [backend/.env.example](backend/.env.example)) is only needed to run the live chat agent. It uses OpenAI's `gpt-6-luna` (not on the free tier) unless you set `DEFAULT_MODEL`. The planning and the tools in `agent_logic.py` are plain Python with no external calls, so `evaluation/evaluate.py` runs standalone.
 
+## Deploying
+
+[vercel.json](vercel.json) runs both parts as one Vercel project, with the UI at `/` and the backend at `/api`. (Several services in one project is a beta feature of Vercel.) Import the repo in Vercel, add these environment variables, and deploy:
+
+| Variable | Value |
+|---|---|
+| `OPENAI_API_KEY` | The key for your LLM provider |
+| `OPENAI_BASE_URL` | The address of an OpenAI-compatible provider, such as `https://api.groq.com/openai/v1`. Leave it out for OpenAI |
+| `DEFAULT_MODEL` | The model name at that provider, such as `openai/gpt-oss-120b` |
+
+After changing a variable, redeploy. The site is public and every question uses your LLM quota, so add a rate limit for the path `/api/chat` in the project's Firewall settings.
+
 ## Evaluation
 
 [evaluation/test_cases.json](evaluation/test_cases.json) has 19 questions, each with the evidence the agent should gather: the exact rows and numbers, the right document, or a refusal. Run them from the repo root, without installing anything:
