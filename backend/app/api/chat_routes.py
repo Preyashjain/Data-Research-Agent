@@ -90,13 +90,13 @@ def _error_text(error: Exception) -> str:
     if status_code in (402, 429):
         return "The LLM provider's rate limit or quota has been reached. Wait a minute and try again, or check your plan with the provider."
     if status_code == 404:
-        return "The LLM provider does not have the configured model. Check the model name in backend/.env, then restart the backend."
+        return "The LLM provider does not have the configured model. Check DEFAULT_MODEL in the backend's settings (on your own computer: backend/.env), then restart the backend."
     if status_code == 401 or re.search("api.?key", str(error), re.IGNORECASE):
-        return "The LLM provider rejected the API key. Check the key in backend/.env, then restart the backend."
+        return "The LLM provider rejected the API key. Check the key in the backend's settings (on your own computer: backend/.env), then restart the backend."
     if status_code >= 500:
         return "The LLM provider is overloaded or unavailable. Try again in a moment."
     if isinstance(error, (APIConnectionError, httpx.TransportError, ConnectionError)):
-        return "The connection to the LLM provider failed. Check your internet connection and the provider address in backend/.env, then try again."
+        return "The connection to the LLM provider failed. Check the internet connection and the provider address in the backend's settings (on your own computer: backend/.env), then try again."
     return "Something went wrong while answering. The backend log has the details."
 
 

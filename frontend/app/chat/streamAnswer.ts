@@ -6,7 +6,7 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || "/api";
 
 const httpError = (status: number) =>
   status === 429
-    ? "Too many questions in a short time. Wait a minute, then try again."
+    ? "Too many questions in a short time. Wait a few minutes, then try again."
     : `The backend returned an error (HTTP ${status}). Its log has the details.`;
 
 /** Send a question and add the answer to its chat while it arrives, also when another chat is open by then. */
