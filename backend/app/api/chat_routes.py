@@ -2,25 +2,27 @@ import logging
 import re
 
 import httpx
-from core.config import settings
 from fastapi import APIRouter, status
 from fastapi.exceptions import HTTPException
 from fastapi.responses import StreamingResponse
 
-from uuid import UUID, uuid4
-from langchain_core.messages import AIMessage, AIMessageChunk, AnyMessage, HumanMessage
+from uuid import uuid4
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.types import Command, Interrupt
 from openai import APIConnectionError
 from api.schema.chatSchema import UserInput, ChatMessage, StreamInput
 from asyncio import CancelledError
-from ai.agent.agents import get_agent, DEFAULT_AGENT, CompiledStateGraph
-from typing import Any, Union, Dict, List, Optional
+from ai.agent.agents import get_agent, CompiledStateGraph
+from typing import Any
 from utils.chat_utils import langchain_to_chat_message, remove_tool_calls, convert_message_content_to_string
 from collections.abc import AsyncGenerator
 import json
 
 logger = logging.getLogger(__name__)
+
+# How much of an earlier conversation is used, so that a long chat cannot make a request arbitrarily expensive.
+MAX_EARLIER_MESSAGES = 40
+MAX_EARLIER_MESSAGE_CHARS = 4000
 
 
 chat_router = APIRouter(prefix="/chat", tags=["chat"],)
@@ -46,26 +48,13 @@ async def invoke(user_input: UserInput) -> ChatMessage:
     Use user input to invoke a proxy to get the final response.
 
     If no agent_id is provided, the default proxy will be used.
-    Use thread_id to persist and continue multi-turn dialogues. The run_id keyword argument will also be attached to the message for recording feedback.
+    Send the earlier messages as history to continue a dialogue. The run_id keyword argument will also be attached to the message for recording feedback.
     """
     agent: CompiledStateGraph = get_agent(user_input.agent_id)
-    
-    kwargs, run_id = await _handle_input(user_input, agent)
+    run_id = uuid4()
     try:
-        response_events = await agent.ainvoke(**kwargs, stream_mode=["updates", "values"])
-        response_type, response = response_events[-1]
-        if response_type == "values":
-            # Normal response, the agent completed successfully
-            output = langchain_to_chat_message(response["messages"][-1])
-        elif response_type == "updates" and "__interrupt__" in response:
-            # The last thing to occur was an interrupt
-            # Return the value of the first interrupt as an AIMessage
-            output = langchain_to_chat_message(
-                AIMessage(content=response["__interrupt__"][0].value)
-            )
-        else:
-            raise ValueError(f"Unexpected response type: {response_type}")
-
+        response = await agent.ainvoke(_agent_input(user_input), RunnableConfig(run_id=run_id))
+        output = langchain_to_chat_message(response["messages"][-1])
         output.run_id = str(run_id)
         return output
     except Exception as e:
@@ -86,54 +75,13 @@ async def stream(user_input: StreamInput) -> StreamingResponse:
     )
 
 
-async def _handle_input(
-    user_input: UserInput, agent: CompiledStateGraph
-) -> tuple[dict[str, Any], UUID]:
-    """
-    Parse user input and handle any required interrupt resumption.
-    Returns kwargs for agent invocation and the run_id.
-    """
-    run_id = uuid4()
-    thread_id = user_input.thread_id or str(uuid4())
-
-    configurable = {"thread_id": thread_id, "model": settings.DEFAULT_MODEL}
-
-    # Check whether agent_config exists in user_input
-    if user_input.agent_config:
-        # Find the intersection of the keys in the configurable dictionary and the keys in the user_input.agent_config dictionary
-        overlap = configurable.keys() & user_input.agent_config.keys()
-        if overlap:
-            # If there is an intersection, it means that agent_config contains reserved keys, throw an HTTP exception
-            raise HTTPException(
-                status_code=422,
-                detail=f"agent_config contains reserved keys: {overlap}",
-            )
-    # If there is no intersection, update the content of user_input.agent_config to the configurable dictionary
-    configurable.update(user_input.agent_config)
-
-    config = RunnableConfig(
-        configurable=configurable,
-        run_id=run_id,
-    )
-
-    # Check for interrupts that need to be resumed
-    state = await agent.aget_state(config=config)
-    interrupted_tasks = [
-        task for task in state.tasks if hasattr(task, "interrupts") and task.interrupts
+def _agent_input(user_input: UserInput) -> dict[str, Any]:
+    """The conversation, with the new question last."""
+    earlier = [
+        (HumanMessage if message.type == "human" else AIMessage)(message.content[:MAX_EARLIER_MESSAGE_CHARS])
+        for message in user_input.history[-MAX_EARLIER_MESSAGES:]
     ]
-
-    if interrupted_tasks:
-        # assume user input is response to resume agent execution from interrupt
-        input = Command(resume=user_input.message)
-    else:
-        input = {"messages": [HumanMessage(content=user_input.message)]}
-
-    kwargs = {
-        "input": input,
-        "config": config,
-    }
-
-    return kwargs, run_id
+    return {"messages": [*earlier, HumanMessage(user_input.message)]}
 
 
 def _error_text(error: Exception) -> str:
@@ -159,24 +107,18 @@ async def message_generator(
     An asynchronous generator for generating messages, used for the responses of streaming agents.
     """
     agent: CompiledStateGraph = get_agent(user_input.agent_id)
-    kwargs, run_id = await _handle_input(user_input, agent)
+    run_id = uuid4()
 
     try:
         async for stream_event in agent.astream(
-            **kwargs, stream_mode=["updates", "messages", "custom"]
+            _agent_input(user_input), RunnableConfig(run_id=run_id), stream_mode=["updates", "messages", "custom"]
         ):
             if not isinstance(stream_event, tuple):
                 continue
             stream_mode, event = stream_event
             new_messages = []
             if stream_mode == "updates":
-                for node, updates in event.items():
-                    # A simple approach to handle agent interrupts.
-                    if node == "__interrupt__":
-                        interrupt: Interrupt
-                        for interrupt in updates:
-                            new_messages.append(AIMessage(content=interrupt.value))
-                        continue
+                for updates in event.values():
                     new_messages.extend(updates.get("messages", []))
 
             if stream_mode == "custom":

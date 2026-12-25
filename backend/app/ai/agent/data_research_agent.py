@@ -1,128 +1,72 @@
+"""The agent as a LangGraph graph: plan the question, run the tools it needs, then let the LLM answer."""
+
 from __future__ import annotations
 
 import json
-from typing import Literal
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.memory import MemorySaver
+from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, MessagesState, StateGraph
 
-from ai.llm import get_model, settings
-from ai.tools.research_tools import calculator_tool, retrieval_tool, sql_data_tool
+from agent_logic import Plan, plan_question, run_tool
+from ai.llm import get_model
+from core.config import settings
+
+TOOLS = ("retrieval", "sql", "calculator")
+EARLIER_MESSAGES = 10  # how much of the conversation the LLM sees; the plan looks at all of it
+
+SYSTEM_PROMPT = """You are the Data Research Agent. You answer questions about a small business dataset and about \
+how this system works. For each question, tools have already looked up the evidence that comes with it.
+
+- Answer from the evidence and the earlier conversation only. If they do not hold the answer, say what is missing.
+- Say whether a fact comes from retrieval, SQL or the calculator. For retrieval, name the document.
+- The SQL query shows exactly what was measured. If that is not quite what was asked, say so.
+- The tools can only read data. Never claim that something was changed.
+- Keep it short, and write numbers so that they are easy to read."""
 
 
 class ResearchState(MessagesState):
-    question: str
-    selected_tool: str | None
-    tool_results: list[dict]
-    intermediate: list[str]
-    final_answer: str | None
+    plan: Plan
+    evidence: list[dict]
 
 
-def _extract_question(state: ResearchState) -> str:
-    messages = state.get("messages", [])
-    for msg in reversed(messages):
-        if isinstance(msg, HumanMessage):
-            return str(msg.content)
-    return ""
+async def router(state: ResearchState) -> dict:
+    questions = [str(message.content) for message in state["messages"] if isinstance(message, HumanMessage)]
+    return {"plan": plan_question(questions[-1], questions[:-1]), "evidence": []}
 
 
-def _route_question(question: str) -> str:
-    q = question.lower()
-    if any(keyword in q for keyword in ["document", "architecture", "deployment", "playbook", "handbook", "describe", "what does"]):
-        return "retrieval"
-    if any(keyword in q for keyword in ["calculate", "percent", "percentage", "average", "median", "sum", "difference", "growth"]):
-        return "calculator"
-    if any(keyword in q for keyword in ["average", "revenue", "profit", "customers", "compare", "growth", "percentage", "metric", "dataset", "year", "region", "quarter", "conversion"]):
-        return "sql"
-    return "retrieval"
+def tool_node(tool: str):
+    async def run(state: ResearchState) -> dict:
+        result = run_tool(tool, state["plan"], state["evidence"])
+        return {"evidence": [*state["evidence"], {"tool": tool, "result": result}]}
+
+    return run
 
 
-async def initialize_question(state: ResearchState, config: RunnableConfig) -> ResearchState:
-    question = _extract_question(state)
-    return {"question": question, "selected_tool": _route_question(question), "intermediate": [f"Question captured: {question[:120]}"]}
+def next_step(state: ResearchState) -> str:
+    """The next tool of the plan, or the answer once all of them have run."""
+    remaining = state["plan"].tools[len(state["evidence"]):]
+    return remaining[0] if remaining else "finalize"
 
 
-async def router_node(state: ResearchState, config: RunnableConfig) -> ResearchState:
-    question = state.get("question") or _extract_question(state)
-    selected_tool = _route_question(question)
-    return {"selected_tool": selected_tool, "intermediate": [f"Selected tool: {selected_tool}"]}
-
-
-async def retrieval_node(state: ResearchState, config: RunnableConfig) -> ResearchState:
-    query = state["question"]
-    response = await retrieval_tool.ainvoke({"query": query})
-    return {"tool_results": [{"tool": "retrieval_tool", "result": response}], "intermediate": ["Retrieved documentation context."]}
-
-
-async def sql_node(state: ResearchState, config: RunnableConfig) -> ResearchState:
-    question = state["question"]
-    response = await sql_data_tool.ainvoke({"question": question})
-    return {"tool_results": [{"tool": "sql_data_tool", "result": response}], "intermediate": ["Executed safe SQL analysis."]}
-
-
-async def calculator_node(state: ResearchState, config: RunnableConfig) -> ResearchState:
-    question = state["question"]
-    lowered = question.lower()
-    try:
-        if "percentage" in lowered or "percent" in lowered:
-            values = []
-            for token in question.replace("%", " ").split():
-                try:
-                    values.append(float(token))
-                except ValueError:
-                    pass
-            if len(values) >= 2:
-                response = calculator_tool.invoke({"values": values[-2:], "operation": "percent_change"})
-            else:
-                response = {"error": "No numeric values found for percentage calculation."}
-        else:
-            response = {"error": "Calculator was not needed for this question."}
-    except Exception as exc:
-        response = {"error": f"Calculator failure: {exc}"}
-    return {"tool_results": [{"tool": "calculator_tool", "result": response}], "intermediate": ["Computed numeric summary."]}
-
-
-async def resolve_answer(state: ResearchState, config: RunnableConfig) -> ResearchState:
-    model = get_model(config["configurable"].get("model", settings.DEFAULT_MODEL))
-    tool_results = state.get("tool_results", [])
-    context = "\n".join(json.dumps(item, default=str) for item in tool_results)
-    system_prompt = (
-        "You are the Data Research Agent. Answer using the supplied evidence. "
-        "Be explicit about whether the evidence came from retrieval, SQL, or calculator tools. "
-        "If there is not enough evidence, say so instead of guessing."
-    )
-    response = await model.ainvoke([
-        SystemMessage(content=system_prompt),
-        HumanMessage(content=f"Question: {state['question']}\n\nEvidence:\n{context}"),
+async def finalize(state: ResearchState) -> dict:
+    *earlier, question = state["messages"]
+    evidence = "\n".join(json.dumps(item) for item in state["evidence"])
+    response = await get_model(settings.DEFAULT_MODEL).ainvoke([
+        SystemMessage(SYSTEM_PROMPT),
+        *earlier[-EARLIER_MESSAGES:],
+        HumanMessage(f"Question: {question.content}\n\nEvidence:\n{evidence}"),
     ])
-    return {"final_answer": response.content, "messages": [response]}
+    return {"messages": [response]}
 
 
-agent = StateGraph(ResearchState)
-agent.add_node("initialize", initialize_question)
-agent.add_node("router", router_node)
-agent.add_node("retrieval", retrieval_node)
-agent.add_node("sql", sql_node)
-agent.add_node("calculator", calculator_node)
-agent.add_node("finalize", resolve_answer)
+graph = StateGraph(ResearchState)
+graph.add_node("router", router)
+graph.add_node("finalize", finalize)
+graph.set_entry_point("router")
+graph.add_conditional_edges("router", next_step, [*TOOLS, "finalize"])
+for name in TOOLS:
+    graph.add_node(name, tool_node(name))
+    graph.add_conditional_edges(name, next_step, [*TOOLS, "finalize"])
+graph.add_edge("finalize", END)
 
-agent.set_entry_point("initialize")
-agent.add_edge("initialize", "router")
-agent.add_conditional_edges(
-    "router",
-    lambda state: state["selected_tool"],
-    {
-        "retrieval": "retrieval",
-        "sql": "sql",
-        "calculator": "calculator",
-    },
-)
-agent.add_edge("retrieval", "finalize")
-agent.add_edge("sql", "finalize")
-agent.add_edge("calculator", "finalize")
-agent.add_edge("finalize", END)
-
-data_research_agent = agent.compile(checkpointer=MemorySaver())
-data_research_agent.name = "data-research-agent"
+data_research_agent = graph.compile(name="data-research-agent")

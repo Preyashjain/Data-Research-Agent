@@ -1,50 +1,257 @@
+"""Plans which tools a question needs, and holds the tools themselves: retrieval, SQL and calculator.
+
+The plan comes from explicit rules, so a wrong answer can be traced to the rule behind it. Only the
+standard library is used, so the evaluation can run this file without installing the app.
+"""
+
 from __future__ import annotations
 
-import json
 import re
-import sqlite3
+import statistics
+from collections.abc import Iterable, Sequence
+from contextlib import closing
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
 
-DATASET_PATH = Path(__file__).resolve().parents[1] / "resource" / "research_data.sqlite"
+from data.business_dataset import YEARS, open_dataset
+
 DOCS_PATH = Path(__file__).resolve().parents[1] / "resource" / "knowledge"
+MAX_EVIDENCE_CHARS = 4000
 
 # Words that do not narrow down what a question is about, including the ones that mean this app itself.
 STOP_WORDS = set("""
-    about all and any app application are can could describe did does explain for from give had has have how into its
-    like many more most much now our out please project say should show some summarize summary system tell than that
-    the their them then there these they this use used uses using was were what when where which who why will with
-    work works would you your
+    about all and any app application are ask can could describe did does explain for from give had has have hello
+    help hey how into its know like many more most much now our out please project say should show some summarize summary
+    system tell than thank thanks that the their them then there these they this use used uses using was were what
+    when where which who why will with work works would you your
 """.split())
-MAX_EVIDENCE_CHARS = 4000
+
+# The columns of the dataset and the words people use for them. All lists below are matched as whole words.
+METRICS = {
+    "revenue": r"revenues?|turnover|sales(?! (?:channel|region|team))|margins?",
+    "cost": r"costs?|expenses?|spend|spent|spending",
+    "profit": r"profit\w*|earnings|margins?",
+    "customers": r"customers?|clients?",
+    "conversion_rate": r"conversions?|convert\w*",
+}
+DIMENSIONS = {
+    "year": r"years?|yearly|annual(?:ly)?|over time|histor(?:y|ical|ically)",
+    "quarter": r"quarters?|quarterly",
+    "region": r"regions?|regional",
+    "product": r"products?",
+    "channel": r"channels?",
+}
+VALUES = {
+    "quarter": {
+        1: r"q1|(?:1st|first) (?:quarter|half)|h1",
+        2: r"q2|(?:2nd|second) quarter|(?:1st|first) half|h1",
+        3: r"q3|(?:3rd|third) quarter|(?:2nd|second) half|h2",
+        4: r"q4|(?:4th|fourth|last) quarter|(?:2nd|second) half|h2",
+    },
+    "region": {"North": r"north(?:ern)?", "South": r"south(?:ern)?"},
+    "product": {"Core Platform": r"core platform", "Analytics Suite": r"analytics suite"},
+    "channel": {"Enterprise": r"enterprise", "Self-serve": r"self[- ]?serv(?:e|ice)"},
+}
+PERIODS = ("year", "quarter")
+YEAR = r"(?:19|20)\d\d"
+
+AGGREGATES = {
+    "AVG": rf"averages?|avg|mean(?= (?:{'|'.join(METRICS.values())}))",
+    "MEDIAN": r"medians?",
+    "SUM": r"totals?|sum|overall",
+}
+AGGREGATE_NAMES = {"AVG": "avg", "MEDIAN": "median", "SUM": "total"}
+# Every row counts its customers and its conversion rate anew, so adding rows up gives a meaningless number.
+NEVER_ADDED_UP = {"customers", "conversion_rate"}
+
+RANKING = {
+    "DESC": r"highest|most|best|top|largest|biggest|greatest|strongest|max(?:imum)?",
+    "ASC": r"lowest|least|worst|bottom|smallest|fewest|weakest|min(?:imum)?",
+}
+GROWTH = (
+    r"gr[eo]w\w*|increas\w+|decreas\w+|chang\w+|ris(?:e|es|en|ing)|rose|f[ae]ll(?:s|en|ing)?|"
+    r"drop(?:s|ped|ping)?|declin\w+|(?:go|goes|going|gone|went) (?:up|down)|trends?|yoy|percent(?:age)?(?! of)"
+)
+DIFFERENCE = r"differences?|gap|delta"
+SHARE = r"shares?|portion|proportion|fraction|breakdown|split|contribut\w+|percent(?:age)? of|% of"
+COMPARISON = r"compar\w+|versus|vs|against|than|relative to"
+# With one of these, the years next to the named one matter as well.
+OPEN_ENDED = (
+    r"since|before|after|until|up to|onwards?|previous|prior|last year|"
+    rf"from {YEAR}(?! ?(?:to|until|through|and|vs|-|–))"
+)
+
+DOC_WORDS = r"architectures?|deploy\w*|playbooks?|docs?|documents?|documentation|documented|workflows?"
+CONTINUES = r"^(?:and|also|but|or|same|what about|how about)"
+WRITE_REQUEST = (
+    r"insert into|delete from|(?:drop|alter|truncate|create) (?:table|database|column|index|view)|"
+    r"update (?:\w+ set|(?:the )?(?:table|rows?|records?|database))|"
+    r"(?:delete|remove|erase|wipe|destroy|insert)\b[^.?!]*\b(?:tables?|rows?|records?|data|dataset|database)"
+)
+
+NUMBER = re.compile(r"(?<![\w.])(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?) ?(k|thousand|m|million|bn|billion)?\b")
+SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "bn": 1e9, "billion": 1e9}
+# "The top 3" and "2 quarters" count things. They are not numbers to calculate with.
+COUNTS = r"(?:top|bottom|best|worst|first|last|past|next) \d+|\d+ (?:years?|quarters?|months?|regions?|products?|channels?)"
+# "Increased by 20%" and "50 out of 200" have a percentage in them, but not a change from one number to another.
+NOT_A_CHANGE = r"by \d[\d,.]*|\d+ (?:out )?of"
 
 
-def route_user_question(question: str) -> str:
-    """Choose the most appropriate tool for a user question."""
-    q = (question or "").lower()
+@dataclass
+class Query:
+    """What a question asks of the dataset."""
 
-    if any(keyword in q for keyword in [
-        "architecture", "deployment", "playbook", "documentation", "doc", "what does the", "describe the",
-        "where is", "how is", "what are the system responsibilities", "retrieval",
-    ]):
-        return "retrieval"
+    metrics: list[str]
+    aggregate: str | None
+    groups: dict[str, list]  # each dimension with the values to keep, where an empty list keeps them all
+    rank: str | None
+    change: str | None  # "growth" or "difference"
 
-    if any(keyword in q for keyword in [
-        "calculate", "percentage", "percent", "average", "median", "sum", "difference", "growth", "delta",
-    ]):
-        return "calculator"
 
-    if any(keyword in q for keyword in [
-        "revenue", "profit", "customers", "compare", "dataset", "year", "region", "quarter", "conversion",
-        "metric", "sql", "analytics",
-    ]):
-        return "sql"
+@dataclass
+class Plan:
+    """The tools a question needs, in order, and what they need to know."""
 
-    return "retrieval"
+    tools: list[str]
+    question: str
+    query: Query | None = None
+    operation: str | None = None
+    numbers: list[float] = field(default_factory=list)
+
+
+def _has(words: str, text: str) -> bool:
+    return re.search(rf"\b(?:{words})\b", text) is not None
+
+
+def _first(options: dict[str, str], text: str) -> str | None:
+    return next((name for name, words in options.items() if _has(words, text)), None)
+
+
+def _percent_change(start: float, end: float) -> float | str:
+    return round((end - start) / abs(start) * 100, 2) if start else "undefined, because it starts at zero"
+
+
+OPERATIONS = {
+    "percent_of": (r"(?<=\d) ?(?:percent|%) of", lambda numbers: round(numbers[0] / 100 * numbers[1], 4)),
+    "percent_change": (GROWTH, lambda numbers: _percent_change(numbers[0], numbers[-1])),
+    "difference": (rf"{DIFFERENCE}|minus|subtract", lambda numbers: round(abs(numbers[0] - numbers[-1]), 4)),
+    "average": (AGGREGATES["AVG"], lambda numbers: round(statistics.fmean(numbers), 4)),
+    "median": (AGGREGATES["MEDIAN"], lambda numbers: round(statistics.median(numbers), 4)),
+    "sum": (r"sum|total|add|plus", lambda numbers: round(sum(numbers), 4)),
+}
+
+
+# --- Planning -----------------------------------------------------------------------------------------------------
+
+
+def _read_query(text: str) -> Query:
+    """Find the parts of a data question. What it does not mention stays empty."""
+    metrics = {name: re.search(rf"\b(?:{words})\b", text) for name, words in METRICS.items()}
+    groups: dict[str, list] = {name: [] for name, words in DIMENSIONS.items() if _has(words, text)}
+    aggregate = _first(AGGREGATES, text)
+    if aggregate in ("AVG", "MEDIAN"):
+        if _has(r"quarterly|(?:per|a) quarter", text):
+            groups.pop("quarter", None)  # every row is a quarter already
+        if _has(r"annual|yearly|(?:per|a) year", text):
+            aggregate = None  # an average of yearly totals, not of quarters
+    for dimension, values in VALUES.items():
+        named = [value for value, words in values.items() if _has(words, text)]
+        if named:
+            groups[dimension] = named
+
+    years = sorted({int(year) for year in re.findall(rf"\b{YEAR}\b", text)})
+    if years and _has(OPEN_ENDED, text):
+        groups["year"] = []
+    elif years and _has(rf"{YEAR} ?(?:to|-|–) ?{YEAR}|between {YEAR} and {YEAR}", text):
+        groups["year"] = list(range(years[0], years[-1] + 1))
+    elif years:
+        groups["year"] = years
+
+    return Query(
+        metrics=sorted((name for name in metrics if metrics[name]), key=lambda name: metrics[name].start()),
+        aggregate=aggregate,
+        groups=groups,
+        rank=_first(RANKING, text),
+        change="difference" if _has(DIFFERENCE, text) else "growth" if _has(GROWTH, text) else None,
+    )
+
+
+def _read_calculation(text: str, about_data: bool) -> tuple[str | None, list[float]]:
+    """Find an operation and the numbers it applies to. In a question about the data, 2024 is a year."""
+    found = NUMBER.findall(re.sub(rf"\b(?:{COUNTS})\b", " ", text))
+    about_data = about_data or any(digits in map(str, YEARS) for digits, _ in found)
+    numbers = [
+        float(digits.replace(",", "")) * SCALE.get(unit, 1)
+        for digits, unit in found if not (about_data and re.fullmatch(YEAR, digits))
+    ]
+    operation = _first({name: words for name, (words, _) in OPERATIONS.items()}, text)
+    if operation == "percent_change" and _has(NOT_A_CHANGE, text):
+        operation = None
+    return operation, numbers
+
+
+def _follow_up(query: Query, before: Query, compares: bool) -> Query:
+    """Fill in what a follow-up question leaves out from the question before it."""
+    groups = {**before.groups, **query.groups}
+    if compares:  # "How does that compare to 2024?" is about both years
+        for dimension in before.groups.keys() & query.groups.keys():
+            old, new = before.groups[dimension], query.groups[dimension]
+            groups[dimension] = sorted({*old, *new}) if old and new else []
+    return Query(
+        metrics=query.metrics or before.metrics,
+        aggregate=query.aggregate or before.aggregate,
+        groups=groups,
+        rank=query.rank or before.rank,
+        change=query.change or (None if query.aggregate or query.rank else before.change),
+    )
+
+
+def plan_question(question: str, earlier_questions: Sequence[str] = ()) -> Plan:
+    """Decide which tools a question needs. A follow-up such as "And in 2024?" builds on the questions before it."""
+    text = " ".join(question.lower().split())
+    before = plan_question(earlier_questions[-1], earlier_questions[:-1]) if earlier_questions else None
+    context = before.query if before else None
+
+    if _has(WRITE_REQUEST, text):
+        return Plan(["sql"], question)  # without a query there is nothing to run, so the SQL tool refuses
+
+    query = _read_query(text)
+    names_docs = _has(DOC_WORDS, text)
+    # In a question about the documentation, "product" or "quarter" alone does not ask for data.
+    names_data = bool(query.metrics or any(query.groups.values()) or (query.groups and not names_docs))
+
+    operation, numbers = _read_calculation(text, bool(context or query.metrics or query.groups.keys() - {"year"}))
+    if before and before.operation and not names_data and (operation or numbers):
+        operation, numbers = operation or before.operation, numbers or before.numbers
+    if operation and len(numbers) >= 2:
+        return Plan(["calculator"], question, context, operation, numbers)
+
+    compares, shares, open_ended = _has(COMPARISON, text), _has(SHARE, text), _has(OPEN_ENDED, text)
+    refines = bool(query.aggregate or query.rank or query.change or compares or shares or open_ended)
+    needs_data = names_data or bool(context and refines and not names_docs)
+    if not needs_data:
+        if names_docs or not before:
+            return Plan(["retrieval"], question, context)
+        if not _find_sections(text):
+            return before  # "Why?" is about the same facts as the question before it
+        # "What does the router do?" is not, but "Put that in a table" is, and both match the documentation.
+        return replace(before, question=question, tools=["retrieval", *(t for t in before.tools if t != "retrieval")])
+
+    if compares and not query.groups:
+        query.groups["year"] = []
+    if context and (not query.metrics or _has(CONTINUES, text)):
+        if open_ended:  # "since then"
+            query.groups.setdefault("year", [])
+        query = _follow_up(query, context, compares)
+    if shares:  # the other parts are needed to work out a share
+        parts = [name for name in query.groups if name not in PERIODS] or list(query.groups)
+        query.groups.update({name: [] for name in parts})
+    tools = ["retrieval"] * names_docs + ["sql"] + ["calculator"] * bool(query.change)
+    return Plan(tools, question, query)
 
 
 def buggy_route_user_question(question: str) -> str:
-    """Old bug: retrieval was chosen too early for revenue and average questions."""
+    """The project's first router. It is not used any more; the evaluation compares the plans with it."""
     q = (question or "").lower()
     if any(keyword in q for keyword in ["average", "revenue", "profit", "metric"]):
         return "retrieval"
@@ -55,84 +262,111 @@ def buggy_route_user_question(question: str) -> str:
     return "retrieval"
 
 
-def ensure_business_dataset() -> Path:
-    DOCS_PATH.mkdir(parents=True, exist_ok=True)
-    DATASET_PATH.parent.mkdir(parents=True, exist_ok=True)
-
-    conn = sqlite3.connect(DATASET_PATH)
-    try:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS revenue_metrics (
-                year INTEGER,
-                quarter INTEGER,
-                region TEXT,
-                product TEXT,
-                revenue REAL,
-                cost REAL,
-                profit REAL,
-                customers INTEGER,
-                conversion_rate REAL,
-                channel TEXT
-            )
-            """
-        )
-        existing = conn.execute("SELECT COUNT(*) FROM revenue_metrics").fetchone()[0]
-        if existing == 0:
-            rows = [
-                (2023, 1, "North", "Core Platform", 120000.0, 76000.0, 44000.0, 1800, 0.12, "Enterprise"),
-                (2023, 2, "North", "Core Platform", 135000.0, 82000.0, 53000.0, 1950, 0.13, "Enterprise"),
-                (2023, 3, "South", "Analytics Suite", 98000.0, 61000.0, 37000.0, 1600, 0.11, "Self-serve"),
-                (2023, 4, "South", "Analytics Suite", 110000.0, 67000.0, 43000.0, 1700, 0.12, "Self-serve"),
-                (2024, 1, "North", "Core Platform", 148000.0, 90000.0, 58000.0, 2100, 0.14, "Enterprise"),
-                (2024, 2, "North", "Core Platform", 162000.0, 96000.0, 66000.0, 2250, 0.15, "Enterprise"),
-                (2024, 3, "South", "Analytics Suite", 127000.0, 76000.0, 51000.0, 2050, 0.17, "Self-serve"),
-                (2024, 4, "South", "Analytics Suite", 142000.0, 83000.0, 59000.0, 2200, 0.18, "Self-serve"),
-                (2025, 1, "North", "Core Platform", 181000.0, 103000.0, 78000.0, 2550, 0.18, "Enterprise"),
-                (2025, 2, "North", "Core Platform", 195000.0, 110000.0, 85000.0, 2680, 0.19, "Enterprise"),
-                (2025, 3, "South", "Analytics Suite", 154000.0, 89000.0, 65000.0, 2380, 0.2, "Self-serve"),
-                (2025, 4, "South", "Analytics Suite", 171000.0, 96000.0, 75000.0, 2500, 0.21, "Self-serve"),
-            ]
-            conn.executemany(
-                "INSERT INTO revenue_metrics (year, quarter, region, product, revenue, cost, profit, customers, conversion_rate, channel) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rows,
-            )
-            conn.commit()
-    finally:
-        conn.close()
-    return DATASET_PATH
+# --- Tools --------------------------------------------------------------------------------------------------------
 
 
-def generate_safe_sql(question: str) -> str:
-    q = question.lower()
-    blocked = ["drop ", "delete ", "update ", "insert ", "alter ", "truncate ", "attach ", "vacuum", "pragma", ";--"]
-    if any(token in q for token in blocked):
-        raise ValueError("Destructive SQL is blocked.")
-
-    if "average revenue" in q or "avg revenue" in q:
-        return "SELECT year, ROUND(AVG(revenue), 2) AS avg_revenue FROM revenue_metrics GROUP BY year ORDER BY year;"
-    if "total revenue" in q or "revenue total" in q or "compare" in q:
-        return "SELECT year, ROUND(SUM(revenue), 2) AS total_revenue FROM revenue_metrics GROUP BY year ORDER BY year;"
-    if "profit" in q:
-        return "SELECT year, ROUND(AVG(profit), 2) AS avg_profit FROM revenue_metrics GROUP BY year ORDER BY year;"
-    if "customers" in q:
-        return "SELECT year, ROUND(AVG(customers), 2) AS avg_customers FROM revenue_metrics GROUP BY year ORDER BY year;"
-    if "conversion" in q:
-        return "SELECT region, ROUND(AVG(conversion_rate), 4) AS avg_conversion_rate FROM revenue_metrics GROUP BY region ORDER BY avg_conversion_rate DESC;"
-    return "SELECT year, ROUND(AVG(revenue), 2) AS avg_revenue FROM revenue_metrics GROUP BY year ORDER BY year LIMIT 5;"
+def run_tool(tool: str, plan: Plan, evidence: list[dict]) -> dict:
+    """Run one tool of a plan. The calculator works on the SQL result that is already in the evidence."""
+    if tool == "retrieval":
+        return retrieve_docs(plan.question)
+    if tool == "sql":
+        return query_dataset(plan.query)
+    if plan.operation:
+        value = OPERATIONS[plan.operation][1](plan.numbers)
+        return {"results": [{"operation": plan.operation, "numbers": plan.numbers, "value": value}]}
+    return compare_rows(plan.query, next(item["result"]["rows"] for item in evidence if item["tool"] == "sql"))
 
 
-def execute_sql_query(question: str) -> dict[str, Any]:
-    db_path = ensure_business_dataset()
-    sql = generate_safe_sql(question)
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(sql).fetchall()
-    return {
-        "query": sql,
-        "rows": [dict(row) for row in rows],
-        "row_count": len(rows),
-    }
+def gather_evidence(question: str, earlier_questions: Sequence[str] = ()) -> list[dict]:
+    """Plan a question and run its tools, as the LangGraph agent does."""
+    plan, evidence = plan_question(question, earlier_questions), []
+    for tool in plan.tools:
+        evidence.append({"tool": tool, "result": run_tool(tool, plan, evidence)})
+    return evidence
+
+
+def _compared_dimensions(query: Query) -> Iterable[str]:
+    """What a change runs along: time, unless a question asks for the difference between regions, for example."""
+    several = [name for name, values in query.groups.items() if len(values) != 1]
+    return several if several and query.change == "difference" and not {*several} & {*PERIODS} else PERIODS
+
+
+def _groups_to_show(query: Query) -> dict[str, list]:
+    """The groups of a query, with the ones added that the answer needs."""
+    groups = dict(query.groups)
+    has_one_period = all(len(groups.get(name, ["any"])) == 1 for name in PERIODS)
+    if query.change and has_one_period and _compared_dimensions(query) == PERIODS:
+        # A change needs two periods: the named year and the one before it, or every year.
+        groups["year"] = [groups["year"][0] - 1, groups["year"][0]] if groups.get("year") else []
+    elif query.rank and all(len(values) == 1 for values in groups.values()):
+        groups = {"year": [], "quarter": [], **groups}  # otherwise there is only one row to rank
+    if "quarter" in groups and not query.aggregate:
+        groups.setdefault("year", [])
+    return groups
+
+
+def query_dataset(query: Query | None) -> dict:
+    """Run a query on the dataset. The SQL is built from the names above and from years, never from the user's words."""
+    if query is None:
+        return {"refused": "The dataset is read-only. Nothing was changed."}
+
+    groups = _groups_to_show(query)
+    dimensions = [name for name in DIMENSIONS if name in groups]
+    measures = {}
+    for metric in query.metrics or METRICS:
+        aggregate = query.aggregate or "SUM"
+        if aggregate == "SUM" and metric in NEVER_ADDED_UP:
+            aggregate = "AVG"
+        decimals = 4 if metric == "conversion_rate" else 2
+        measures[f"{AGGREGATE_NAMES[aggregate]}_{metric}"] = f"ROUND({aggregate}({metric}), {decimals})"
+
+    sql = "SELECT " + ", ".join([*dimensions, *(f"{formula} AS {name}" for name, formula in measures.items())])
+    sql += " FROM revenue_metrics"
+    filters = [f"{name} IN ({', '.join(map(repr, groups[name]))})" for name in dimensions if groups[name]]
+    if filters:
+        sql += " WHERE " + " AND ".join(filters)
+    if dimensions:
+        ranked = query.rank and not query.change
+        order = f"{next(iter(measures))} {query.rank}" if ranked else ", ".join(dimensions)
+        sql += f" GROUP BY {', '.join(dimensions)} ORDER BY {order}"
+
+    with closing(open_dataset()) as connection:
+        rows = [dict(row) for row in connection.execute(sql)]
+    result = {"query": sql, "rows": rows}
+    if not rows or any(year not in YEARS for year in groups.get("year", [])):
+        result["note"] = f"Some of these filters match no data. The dataset covers {YEARS[0]} to {YEARS[-1]}."
+    return result
+
+
+def compare_rows(query: Query, rows: list[dict]) -> dict:
+    """Work out the change from each row to the next, and from the first to the last."""
+    compared = _compared_dimensions(query)
+
+    def name(row: dict) -> str:
+        parts = [(key, row[key]) for key in DIMENSIONS if key in compared and key in row]
+        return " ".join(f"Q{value}" if key == "quarter" else str(value) for key, value in parts)
+
+    series: dict[tuple, list[dict]] = {}
+    for row in rows:
+        group = tuple((key, value) for key, value in row.items() if key in DIMENSIONS and key not in compared)
+        series.setdefault(group, []).append(row)
+
+    results = []
+    for group, members in series.items():
+        pairs = list(zip(members, members[1:]))
+        if len(members) > 2:
+            pairs.append((members[0], members[-1]))
+        for measure in (key for key in members[0] if key not in DIMENSIONS):
+            for start, end in pairs:
+                results.append({
+                    **dict(group),
+                    "measure": measure,
+                    "from": name(start),
+                    "to": name(end),
+                    "difference": round(end[measure] - start[measure], 4),
+                    "percent_change": _percent_change(start[measure], end[measure]),
+                })
+    return {"results": results} if results else {"results": [], "note": "There is nothing to compare with."}
 
 
 def _words(text: str) -> str:
@@ -140,64 +374,35 @@ def _words(text: str) -> str:
     return " " + re.sub(r"[\W_]+", " ", text.lower())
 
 
-def retrieve_docs(query: str) -> dict[str, Any]:
-    """Find the documentation sections that match the question, best match first.
-
-    Sections are returned whole, because an excerpt can end just before the answer.
-    """
-    words = {word for word in _words(query).split() if len(word) > 2} - STOP_WORDS
+def _find_sections(text: str) -> list[dict]:
+    """Find the documentation sections that share words with a text, best match first."""
+    words = {word for word in _words(text).split() if len(word) > 2} - STOP_WORDS
     # The first letters are enough: "deployed" should find "deployment", and "models" should find "model".
-    terms = {word.removesuffix("s")[:6] for word in words or {"architecture", "deployment"}}
+    terms = {word.removesuffix("s")[:6] for word in words}
 
     found = []
     for path in sorted(DOCS_PATH.glob("[!.]*.md")):
         parts = [path.stem, *re.split(r"(?m)^#+ +(.+)$", path.read_text(encoding="utf-8"))]
-        for heading, text in zip(parts[::2], parts[1::2]):
-            title, body = _words(f"{path.stem} {heading}"), _words(text)
-            relevance = sum(2 * (f" {term}" in title) + (f" {term}" in body) for term in terms)
-            if relevance and text.strip():
+        for heading, body in zip(parts[::2], parts[1::2]):
+            weights = {_words(path.stem): 3, _words(heading): 2, _words(body): 1}
+            relevance = sum(weight for term in terms for place, weight in weights.items() if f" {term}" in place)
+            if relevance and body.strip():
                 found.append({
                     "source": path.name,
                     "section": heading,
                     "relevance": relevance,
-                    "text": text.strip()[:MAX_EVIDENCE_CHARS],
+                    "text": body.strip()[:MAX_EVIDENCE_CHARS],
                 })
-    if not found:
-        return {"error": "No matching documentation found.", "query": query, "documents": []}
+    return sorted(found, key=lambda section: section["relevance"], reverse=True)
 
-    found.sort(key=lambda section: section["relevance"], reverse=True)
+
+def retrieve_docs(question: str) -> dict:
+    """Return the documentation sections that match a question, whole, because an excerpt can end before the answer."""
+    names_nothing = not {word for word in _words(question).split() if len(word) > 2} - STOP_WORDS
     documents, size = [], 0
-    for section in found:
+    for section in _find_sections("architecture deployment" if names_nothing else question):
         size += len(section["text"])
         if size > MAX_EVIDENCE_CHARS:
             break
         documents.append(section)
-    return {"query": query, "documents": documents}
-
-
-def compute_percentage_change(start: float, end: float) -> float:
-    if start == 0:
-        raise ValueError("Percentage change cannot be computed from zero.")
-    return round(((end - start) / abs(start)) * 100.0, 2)
-
-
-def compute_average(values: list[float]) -> float:
-    return round(sum(values) / max(len(values), 1), 2)
-
-
-def summarize_question(question: str) -> dict[str, Any]:
-    route = route_user_question(question)
-    if route == "sql":
-        result = execute_sql_query(question)
-        return {"tool": "sql", "result": result}
-    if route == "calculator":
-        try:
-            numbers = [float(token) for token in re.findall(r"-?\d+(?:\.\d+)?", question)]
-            if len(numbers) >= 2:
-                result = {"operation": "percent_change", "result": compute_percentage_change(numbers[-2], numbers[-1])}
-            else:
-                result = {"operation": "average", "result": compute_average(numbers or [0.0])}
-        except Exception as exc:
-            result = {"error": str(exc)}
-        return {"tool": "calculator", "result": result}
-    return {"tool": "retrieval", "result": retrieve_docs(question)}
+    return {"documents": documents} if documents else {"documents": [], "note": "No matching documentation found."}

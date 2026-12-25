@@ -1,90 +1,70 @@
+"""Checks which tools the agent picks for each test case, and what those tools find.
+
+No LLM is called. The results show whether the LLM is given the right facts, not how well it writes about them.
+"""
+
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
-from statistics import mean
-
-from backend.app.agent_logic import (
-    compute_average,
-    compute_percentage_change,
-    ensure_business_dataset,
-    execute_sql_query,
-    retrieve_docs,
-    route_user_question,
-    summarize_question,
-)
-
 
 ROOT = Path(__file__).resolve().parents[1]
-TEST_CASES_PATH = ROOT / "evaluation" / "test_cases.json"
+sys.path.insert(0, str(ROOT / "backend" / "app"))
+
+from agent_logic import buggy_route_user_question, gather_evidence  # noqa: E402
 
 
 def load_cases() -> list[dict]:
-    with TEST_CASES_PATH.open("r", encoding="utf-8") as fh:
-        return json.load(fh)
+    return json.loads((ROOT / "evaluation" / "test_cases.json").read_text(encoding="utf-8"))
+
+
+def key_finding(result: dict) -> list | str | None:
+    """The part of a tool's result that decides whether it is right."""
+    if "refused" in result:
+        return "refused"
+    if "documents" in result:
+        return result["documents"][0]["source"] if result["documents"] else None
+    if "rows" in result:
+        return [list(row.values()) for row in result["rows"]]
+    return [list(item.values())[-1] for item in result["results"]]
 
 
 def run_evaluation() -> dict:
-    cases = load_cases()
-    started = time.perf_counter()
     results = []
-    for case in cases:
-        t0 = time.perf_counter()
-        route = route_user_question(case["question"])
-        tool_ok = route == case["expected_tool"]
-        try:
-            response = summarize_question(case["question"])
-            task_ok = bool(response.get("result") or response.get("tool"))
-        except Exception:
-            task_ok = False
-        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    for case in load_cases():
+        started = time.perf_counter()
+        evidence = gather_evidence(case["question"], case.get("earlier_questions", []))
+        milliseconds = (time.perf_counter() - started) * 1000
+        found = {item["tool"]: key_finding(item["result"]) for item in evidence}
         results.append({
-            "id": case["id"],
-            "question": case["question"],
-            "expected_tool": case["expected_tool"],
-            "actual_tool": route,
-            "tool_ok": tool_ok,
-            "task_ok": task_ok,
-            "latency_ms": latency_ms,
+            **case,
+            "found": found,
+            "right_tools": found.keys() == case["expected"].keys(),
+            "right_evidence": found == case["expected"],
+            "first_router_right_tools": [buggy_route_user_question(case["question"])] == list(case["expected"]),
+            "milliseconds": round(milliseconds, 2),
         })
 
-    tool_selection_accuracy = round(sum(item["tool_ok"] for item in results) / len(results) * 100, 2)
-    task_success_rate = round(sum(item["task_ok"] for item in results) / len(results) * 100, 2)
-    avg_latency = round(mean(item["latency_ms"] for item in results), 2)
-    sql_success = 0
-    retrieval_success = 0
-    for item in results:
-        if item["actual_tool"] == "sql":
-            try:
-                execute_sql_query(item["question"])
-                sql_success += 1
-            except Exception:
-                pass
-        if item["actual_tool"] == "retrieval":
-            try:
-                retrieve_docs(item["question"])
-                retrieval_success += 1
-            except Exception:
-                pass
+    def score(outcomes: list[bool]) -> str:
+        return f"{sum(outcomes)}/{len(outcomes)} ({sum(outcomes) / len(outcomes):.0%})"
 
-    sql_success_rate = round(sql_success / max(sum(1 for item in results if item["actual_tool"] == "sql"), 1) * 100, 2)
-    retrieval_success_rate = round(retrieval_success / max(sum(1 for item in results if item["actual_tool"] == "retrieval"), 1) * 100, 2)
-
-    summary = {
-        "total_cases": len(results),
-        "tool_selection_accuracy": tool_selection_accuracy,
-        "task_success_rate": task_success_rate,
-        "sql_execution_success_rate": sql_success_rate,
-        "retrieval_success_rate": retrieval_success_rate,
-        "average_latency_ms": avg_latency,
-        "elapsed_time_s": round(time.perf_counter() - started, 2),
+    return {
+        "right_tools": score([result["right_tools"] for result in results]),
+        "right_evidence": score([result["right_evidence"] for result in results]),
+        "right_evidence_by_tool": {
+            tool: score([
+                result["found"].get(tool, "not used") == result["expected"][tool]
+                for result in results if tool in result["expected"]
+            ])
+            for tool in ("retrieval", "sql", "calculator")
+        },
+        "first_router_right_tools": score([result["first_router_right_tools"] for result in results]),
+        "average_milliseconds": round(sum(result["milliseconds"] for result in results) / len(results), 2),
         "results": results,
     }
-    return summary
 
 
 if __name__ == "__main__":
-    ensure_business_dataset()
-    output = run_evaluation()
-    print(json.dumps(output, indent=2))
+    print(json.dumps(run_evaluation(), indent=2))

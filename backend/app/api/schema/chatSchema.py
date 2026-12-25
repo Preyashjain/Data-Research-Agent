@@ -1,32 +1,40 @@
-from pydantic import BaseModel, Field, SerializeAsAny
-from typing import Any, Literal, NotRequired
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+from typing import Annotated, Any, Literal, NotRequired
 from typing_extensions import TypedDict
-from ai.agent.agents import DEFAULT_AGENT
+from ai.agent.agents import DEFAULT_AGENT, agents
+
+
+class EarlierMessage(BaseModel):
+    """A message from earlier in the conversation."""
+
+    type: Literal["human", "ai"]
+    content: str
 
 
 class UserInput(BaseModel):
     """user chat input info"""
 
-    message: str = Field(
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)] = Field(
         description="input message"
     )
 
-    thread_id: str | None = Field(
-        description="Thread ID is used for persistence and continuing multi-round conversations",
-        default=None
+    history: list[EarlierMessage] = Field(
+        description="The conversation so far, oldest message first. The server does not remember conversations.",
+        default=[],
     )
-    
-    agent_id: str | None = Field(
+
+    agent_id: str = Field(
         description="a agent id",
         default=DEFAULT_AGENT
     )
-    
-    agent_config: dict[str, Any] = Field(
-        description="Additional configuration to pass through to the agent",
-        default={},
-        examples=[{"spicy_level": 0.8}],
-    )
-    
+
+    @field_validator("agent_id")
+    @classmethod
+    def agent_exists(cls, agent_id: str) -> str:
+        if agent_id not in agents:
+            raise ValueError(f"unknown agent, choose from: {', '.join(agents)}")
+        return agent_id
+
 class ToolCall(TypedDict):
     """Represents a request to call a tool."""
 
