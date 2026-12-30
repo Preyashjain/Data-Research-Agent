@@ -13,6 +13,7 @@ from openai import APIConnectionError
 from api.schema.chatSchema import UserInput, ChatMessage, StreamInput
 from asyncio import CancelledError
 from ai.agent.agents import get_agent, CompiledStateGraph
+from ai.llm import MissingApiKey
 from typing import Any
 from utils.chat_utils import langchain_to_chat_message, remove_tool_calls, convert_message_content_to_string
 from collections.abc import AsyncGenerator
@@ -86,6 +87,8 @@ def _agent_input(user_input: UserInput) -> dict[str, Any]:
 
 def _error_text(error: Exception) -> str:
     """Say what went wrong in our own words. The provider's text can name keys and accounts, so it stays in the log."""
+    if isinstance(error, MissingApiKey):  # before the check for "api key" below, which means a rejected key
+        return f"No API key is set for the LLM provider. Set {error.setting} in the backend's settings (on your own computer: backend/.env), then restart the backend."
     status_code = getattr(error, "status_code", None) or 0
     if status_code in (402, 429):
         return "The LLM provider's rate limit or quota has been reached. Wait a minute and try again, or check your plan with the provider."

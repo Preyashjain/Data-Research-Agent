@@ -24,8 +24,27 @@ class FakeToolModel(FakeListChatModel):
     def bind_tools(self, tools):
         return self
 
+
+class MissingApiKey(Exception):
+    """The provider of the configured model needs an API key, and none is set."""
+
+    def __init__(self, setting: str):
+        super().__init__(f"{setting} is not set")
+        self.setting = setting
+
+
+class NoKeyModel:
+    """Stands in for a model whose API key is not set: the server starts, and every answer fails with MissingApiKey."""
+
+    def __init__(self, setting: str):
+        self.setting = setting
+
+    async def ainvoke(self, messages):
+        raise MissingApiKey(self.setting)
+
+
 ModelT: TypeAlias = (
-    ChatOpenAI | ChatOllama | ChatDeepSeek | FakeToolModel | ChatTongyi
+    ChatOpenAI | ChatOllama | ChatDeepSeek | FakeToolModel | ChatTongyi | NoKeyModel
 )
 
 
@@ -34,8 +53,8 @@ ModelT: TypeAlias = (
 def get_model(model_name: str | None, /) -> ModelT:
     """Create the chat model for a model name. The name decides the provider.
 
-    Raises ValueError for a name that matches no provider. OpenAI and DeepSeek models without
-    an API key are replaced by a canned reply that says the key is missing.
+    Raises ValueError for a name that matches no provider. OpenAI-compatible and DeepSeek models without
+    an API key are replaced by a NoKeyModel, so that each answer says which setting is missing.
     """
     name = model_name or settings.DEFAULT_MODEL
 
@@ -51,7 +70,7 @@ def get_model(model_name: str | None, /) -> ModelT:
 
     if name.startswith("deepseek-"):
         if not settings.DEEPSEEK_API_KEY:
-            return FakeToolModel(responses=["DeepSeek key missing; using offline fallback response."])
+            return NoKeyModel("DEEPSEEK_API_KEY")
         return ChatDeepSeek(
             model=name,
             temperature=0.5,
@@ -65,7 +84,7 @@ def get_model(model_name: str | None, /) -> ModelT:
     # A custom OPENAI_BASE_URL can serve models under any name.
     if settings.OPENAI_BASE_URL or OPENAI_NAME.match(name):
         if not settings.OPENAI_API_KEY:
-            return FakeToolModel(responses=["OpenAI key missing; using offline fallback response."])
+            return NoKeyModel("OPENAI_API_KEY")
         # No temperature: OpenAI's reasoning models, such as gpt-6-luna, reject it.
         return ChatOpenAI(
             model=name,

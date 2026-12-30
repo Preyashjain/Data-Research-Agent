@@ -5,6 +5,9 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from ai.agent import data_research_agent as agent_module
+from ai.llm import get_model
+from core.config import settings
 from main import app
 
 client = TestClient(app)
@@ -57,6 +60,22 @@ def test_a_provider_error_reaches_the_browser(llm, monkeypatch):
 
     assert error["type"] == "error" and "quota" in error["content"] and "sk-secret" not in error["content"]
     assert end == {"type": "end"}
+
+
+@pytest.mark.parametrize("model, base_url, setting", [
+    ("openai/gpt-oss-120b", "https://api.groq.com/openai/v1", "OPENAI_API_KEY"),
+    ("gpt-6-luna", None, "OPENAI_API_KEY"),
+    ("deepseek-chat", None, "DEEPSEEK_API_KEY"),
+])
+def test_a_missing_api_key_names_the_setting_to_add(monkeypatch, model, base_url, setting):
+    for name, value in [("DEFAULT_MODEL", model), ("OPENAI_BASE_URL", base_url), ("OPENAI_API_KEY", None), ("DEEPSEEK_API_KEY", None)]:
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(agent_module, "get_model", get_model.__wrapped__)  # without the cache of real models
+
+    events = stream(message="What was the average revenue in 2025?")
+
+    assert [event["type"] for event in events] == ["error", "end"]  # no made-up answer
+    assert setting in events[0]["content"] and "rejected" not in events[0]["content"]
 
 
 @pytest.mark.parametrize("body", [
