@@ -6,6 +6,8 @@ standard library is used, so the evaluation can run this file without installing
 
 from __future__ import annotations
 
+import ast
+import operator
 import re
 import statistics
 from collections.abc import Iterable, Sequence
@@ -89,12 +91,19 @@ WRITE_REQUEST = (
     r"(?:delete|remove|erase|wipe|destroy|insert)\b[^.?!]*\b(?:tables?|rows?|records?|data|dataset|database)"
 )
 
-NUMBER = re.compile(r"(?<![\w.])(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?) ?(k|thousand|m|million|bn|billion)?\b")
+DIGITS = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+NUMBER = re.compile(rf"(?<![\w.])(-?{DIGITS}) ?(k|thousand|m|million|bn|billion)?\b")
 SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "bn": 1e9, "billion": 1e9}
 # "The top 3" and "2 quarters" count things. They are not numbers to calculate with.
 COUNTS = r"(?:top|bottom|best|worst|first|last|past|next) \d+|\d+ (?:years?|quarters?|months?|regions?|products?|channels?)"
 # "Increased by 20%" and "50 out of 200" have a percentage in them, but not a change from one number to another.
 NOT_A_CHANGE = r"by \d[\d,.]*|\d+ (?:out )?of"
+# Arithmetic written with signs, such as "2+2" or "(3 + 4) × 2": numbers joined by + - * / and grouped with brackets.
+# A match starts only where a run of signs, brackets, spaces or digits starts: trying again from inside a run that
+# failed would take time that grows with the square of its length.
+SIGNS = str.maketrans("−×÷", "-*/")
+ARITHMETIC = re.compile(rf"(?<![-+(\s\d])(?<!\d[.,])[-+(\s]*{DIGITS}(?:[\s)]*[-+*/][-+(\s]*{DIGITS})+[\s)]*")
+ARITHMETIC_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
 
 @dataclass
@@ -117,6 +126,7 @@ class Plan:
     query: Query | None = None
     operation: str | None = None
     numbers: list[float] = field(default_factory=list)
+    expression: str | None = None  # arithmetic written with signs, which the calculator works out as it is
 
 
 def _has(words: str, text: str) -> bool:
@@ -190,6 +200,23 @@ def _read_calculation(text: str, about_data: bool) -> tuple[str | None, list[flo
     return operation, numbers
 
 
+def _read_expression(text: str) -> str | None:
+    """Find arithmetic written with signs, such as 2+2 or (3 + 4) × 2. Only when it holds every number of the text:
+    a calculation that is only partly written in signs, such as "1/2 of 10" or "10+20%", would come out wrong."""
+    text = re.sub(r"(?<=[\d)]) ?x ?(?=[\d(])", "*", text.translate(SIGNS))  # "5 x 3" means times
+    match = ARITHMETIC.search(text)
+    if not match or re.match(r" ?(?:%|percent)", text[match.end():]):
+        return None
+    expression = match.group().strip()
+    if NUMBER.findall(expression) != NUMBER.findall(text):
+        return None
+    try:
+        _work_out(expression)
+    except (SyntaxError, ValueError, RecursionError):  # unmatched brackets, or signs such as ** that are not arithmetic here
+        return None
+    return expression
+
+
 def _follow_up(query: Query, before: Query, compares: bool) -> Query:
     """Fill in what a follow-up question leaves out from the question before it."""
     groups = {**before.groups, **query.groups}
@@ -219,6 +246,11 @@ def plan_question(question: str, earlier_questions: Sequence[str] = ()) -> Plan:
     names_docs = _has(DOC_WORDS, text)
     # In a question about the documentation, "product" or "quarter" alone does not ask for data.
     names_data = bool(query.metrics or any(query.groups.values()) or (query.groups and not names_docs))
+
+    # In a question about the data or the documentation, "2023-2025" or "step 1-2" is a range, not a subtraction.
+    expression = None if names_data or names_docs else _read_expression(text)
+    if expression:
+        return Plan(["calculator"], question, context, expression=expression)
 
     operation, numbers = _read_calculation(text, bool(context or query.metrics or query.groups.keys() - {"year"}))
     if before and before.operation and not names_data and (operation or numbers):
@@ -271,10 +303,32 @@ def run_tool(tool: str, plan: Plan, evidence: list[dict]) -> dict:
         return retrieve_docs(plan.question)
     if tool == "sql":
         return query_dataset(plan.query)
+    if plan.expression:
+        return {"results": [{"operation": "arithmetic", "expression": plan.expression, "value": _work_out(plan.expression)}]}
     if plan.operation:
         value = OPERATIONS[plan.operation][1](plan.numbers)
         return {"results": [{"operation": plan.operation, "numbers": plan.numbers, "value": value}]}
     return compare_rows(plan.query, next(item["result"]["rows"] for item in evidence if item["tool"] == "sql"))
+
+
+def _work_out(expression: str) -> float | str:
+    """Work out arithmetic with + - * / and brackets, in the usual order. Raises ValueError for anything else."""
+
+    def value(node: ast.AST) -> float:
+        if isinstance(node, ast.Constant) and isinstance(node.value, float):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            return -value(node.operand) if isinstance(node.op, ast.USub) else value(node.operand)
+        if isinstance(node, ast.BinOp) and type(node.op) in ARITHMETIC_OPERATORS:
+            return ARITHMETIC_OPERATORS[type(node.op)](value(node.left), value(node.right))
+        raise ValueError(f"Not arithmetic: {ast.dump(node)}")
+
+    # Every number as a plain decimal: Python reads neither "1,000" nor a leading zero as in "05"
+    plain = re.sub(DIGITS, lambda number: str(float(number.group().replace(",", ""))), expression)
+    try:
+        return round(value(ast.parse(plain, mode="eval").body), 4)
+    except ZeroDivisionError:
+        return "undefined, because it divides by zero"
 
 
 def gather_evidence(question: str, earlier_questions: Sequence[str] = ()) -> list[dict]:

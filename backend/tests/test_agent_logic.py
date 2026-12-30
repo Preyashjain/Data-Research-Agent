@@ -1,10 +1,11 @@
 """More ways of asking than the evaluation has, each with the evidence it should lead to."""
 
 import sqlite3
+import time
 
 import pytest
 
-from agent_logic import gather_evidence
+from agent_logic import gather_evidence, plan_question
 from data.business_dataset import open_dataset
 from evaluation.evaluate import key_finding
 
@@ -57,6 +58,20 @@ def findings(question, *earlier_questions):
     ("Calculate the percentage change from 2000 to 2050.", {"calculator": [2.5]}),
     ("Revenue went from 120000 in 2024 to 180000 in 2025. What percentage is that?", {"calculator": [50]}),
     ("What is 100 increased by 20%?", {"retrieval": None}),
+    # Arithmetic written with signs, worked out in the usual order
+    ("What is 2+2?", {"calculator": [4]}),
+    ("What is 3 - 10?", {"calculator": [-7]}),
+    ("What is 7 − 2?", {"calculator": [5]}),
+    ("What is 5 × 3?", {"calculator": [15]}),
+    ("What is 5 x 3?", {"calculator": [15]}),
+    ("What is 10 ÷ 4?", {"calculator": [2.5]}),
+    ("What is 10/3?", {"calculator": [3.3333]}),
+    ("What is 2+3*4?", {"calculator": [14]}),
+    ("What is (2 + 3) * 4?", {"calculator": [20]}),
+    ("What is -5 + 1,000.5?", {"calculator": [995.5]}),
+    ("Quick question. 2+2?", {"calculator": [4]}),
+    ("Okay, 12 / 4", {"calculator": [3]}),
+    ("What was the revenue 2023-2025?", {"sql": BY_YEAR}),  # a range of years, not a subtraction
     # Requests to change the data
     ("Delete all rows from the table", {"sql": "refused"}),
     ("update revenue_metrics set revenue = 0", {"sql": "refused"}),
@@ -85,9 +100,37 @@ def test_question(question, expected):
     ("What was the total cost in 2023?", [AVERAGE_2025, "Which region was best?"], {"sql": [[2023, 286000]]}),
     ("And from 200 to 250?", [SUM], {"calculator": [25]}),
     ("And what is the difference?", [SUM], {"calculator": [60000]}),
+    ("And 5*5?", ["What is 2+2?"], {"calculator": [25]}),
+    ("What is 2+2?", [AVERAGE_2025], {"calculator": [4]}),  # arithmetic, even right after a question about the data
 ])
 def test_follow_up(question, earlier_questions, expected):
     assert findings(question, *earlier_questions) == expected
+
+
+@pytest.mark.parametrize("question", [
+    "What is 10+20%?",  # a percentage
+    "What is 1/2 of 10?",  # the 10 is outside the arithmetic
+    "What is 2 + 3 million?",  # a unit
+    "What is 2+2 and 3*3?",  # two calculations
+    "Which quarters had 1600-1800 customers?",  # a range, in a question about the data
+    "What does step 1-2 of the playbook say?",  # a question about the documentation
+])
+def test_signs_that_are_not_all_of_the_arithmetic_get_no_calculation(question):
+    assert "calculator" not in findings(question)
+
+
+def test_dividing_by_zero_is_explained():
+    [value] = findings("What is 5/0?").get("calculator", [None])
+
+    assert isinstance(value, str) and "zero" in value
+
+
+@pytest.mark.parametrize("question", ["1" * 4000, "1" * 3999 + "x", "(" * 1999 + "1" + ")" * 1999, "1," * 2000])
+def test_a_question_of_the_longest_allowed_length_is_planned_quickly(question):
+    started = time.perf_counter()
+    plan_question(question)
+
+    assert time.perf_counter() - started < 0.05  # a few milliseconds, unless a pattern backtracks over the whole text
 
 
 def test_a_year_without_data_is_explained():

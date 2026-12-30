@@ -6,7 +6,7 @@ A tool-using research agent that answers analytical questions by picking the rig
 
 - **Retrieval** answers architecture and documentation questions from a small curated knowledge base
 - **SQL** answers questions about a small sample dataset of business metrics (2023 to 2025). The database is read-only
-- **Calculator** works out changes and differences between the rows SQL found, and simple sums on numbers in the question
+- **Calculator** works out changes and differences between the rows SQL found, and arithmetic on numbers in the question, such as "2+2" or "(3 + 4) × 2"
 - **Follow-ups** such as "And in 2024?" take what they leave out from the questions before them
 
 One question can need several tools. "Calculate the percentage increase from 2024 to 2025 revenue" runs SQL for the two totals, then the calculator on them.
